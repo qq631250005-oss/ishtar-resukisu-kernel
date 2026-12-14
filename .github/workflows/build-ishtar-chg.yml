@@ -1,0 +1,67 @@
+name: build-ishtar-chg
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ishtar-chg-module/**'
+      - '.github/workflows/build-ishtar-chg.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [nover, ver]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev xz-utils
+
+      - name: Fetch linux 5.15.178
+        run: |
+          curl -fsSLO https://cdn.kernel.org/pub/linux/kernel/v5.x/linux-5.15.178.tar.xz
+          tar xf linux-5.15.178.tar.xz
+
+      - name: Configure
+        run: |
+          cd linux-5.15.178
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/config -e MODULES -e SMP -e PREEMPT \
+                           -d PREEMPT_NONE -d PREEMPT_VOLUNTARY \
+                           -d MODULE_SIG -d MODULE_SIG_ALL
+          if [ "${{ matrix.variant }}" = "ver" ]; then
+            ./scripts/config -e MODVERSIONS
+            ./scripts/config --set-str LOCALVERSION "-android13-8-00021-g6f2f96be86b9-ab13729987"
+          else
+            ./scripts/config -d MODVERSIONS
+            ./scripts/config --set-str LOCALVERSION ""
+          fi
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          echo "--- vermagic inputs ---"
+          grep -E '^CONFIG_(MODVERSIONS|SMP|PREEMPT)=' .config || true
+          grep -E '^CONFIG_LOCALVERSION=' .config || true
+
+      - name: modules_prepare
+        run: |
+          make -C linux-5.15.178 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               modules_prepare -j"$(nproc)"
+
+      - name: Build module
+        run: |
+          make -C linux-5.15.178 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               M="$PWD/ishtar-chg-module" KBUILD_MODPOST_WARN=1 modules
+
+      - name: Show vermagic
+        run: |
+          strings ishtar-chg-module/ishtar_chg.ko | grep -m1 vermagic || true
+          cp ishtar-chg-module/ishtar_chg.ko "ishtar_chg-${{ matrix.variant }}.ko"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ishtar_chg-${{ matrix.variant }}
+          path: ishtar_chg-${{ matrix.variant }}.ko
